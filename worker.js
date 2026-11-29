@@ -196,6 +196,7 @@ async function api(path,data){
 }
 function connectChat(){
  ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws?room="+encodeURIComponent(room)+"&token="+encodeURIComponent(authToken));
+ ws.onopen=onWsOpen;ws.onclose=onWsClose;ws.onerror=onWsError;ws.onmessage=onWsMessage;
 }
 document.querySelector("#loginForm").addEventListener("submit",async e=>{
  e.preventDefault();
@@ -428,21 +429,21 @@ function showAnswer(d){
 
 /* CONNECTION */
 
-ws.onopen=()=>{
+function onWsOpen(){
 
  status.textContent="● Connected";
  document.querySelector("#encryptSend").disabled=false;
 
 };
 
-ws.onclose=()=>{
+function onWsClose(){
 
  status.textContent="Disconnected";
  document.querySelector("#encryptSend").disabled=true;
 
 };
 
-ws.onerror=()=>{
+function onWsError(){
 
  status.textContent="Connection error";
  document.querySelector("#encryptSend").disabled=true;
@@ -452,7 +453,7 @@ ws.onerror=()=>{
 
 /* RECEIVE */
 
-ws.onmessage=e=>{
+function onWsMessage(e){
 
  const d=JSON.parse(e.data);
 
