@@ -770,13 +770,13 @@ export class ChatRoom extends DurableObject {
     const id=String(d.userId||"").trim().toLowerCase(),password=String(d.password||"");
     if(!/^[a-z0-9._-]{3,32}$/.test(id)) return json({error:"User ID must be 3–32 characters (letters, numbers, dot, _ or -)."},400);
     if(password.length<10) return json({error:"Password must be at least 10 characters."},400);
-    if(this.ctx.storage.sql.exec("SELECT user_id FROM accounts WHERE user_id=?",[id]).toArray().length) return json({error:"That User ID already exists."},409);
+    if(this.ctx.storage.sql.exec("SELECT user_id FROM accounts WHERE user_id=?",id).toArray().length) return json({error:"That User ID already exists."},409);
     const salt=crypto.getRandomValues(new Uint8Array(16)),hash=await this.hashPassword(password,salt);
     this.ctx.storage.sql.exec("INSERT INTO accounts(user_id,salt,password_hash,role) VALUES(?,?,?,?)",id,enc(salt),hash,"user");
     return json({userId:id});
    }
    return json({error:"Not authorized."},401);
-  }catch(e){return json({error:"Authentication service error."},500);}
+  }catch(e){return json({error:"Authentication service error: "+String(e?.message||e).slice(0,180)},500);}
  }
  async webSocketMessage(ws,raw){
 
