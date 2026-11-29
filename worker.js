@@ -756,7 +756,7 @@ export class ChatRoom extends DurableObject {
      }
     }
     const id=String(d.userId||"").trim().toLowerCase(),password=String(d.password||"");
-    const account=this.ctx.storage.sql.exec("SELECT * FROM accounts WHERE user_id=?",[id]).toArray()[0];
+    const account=this.ctx.storage.sql.exec("SELECT * FROM accounts WHERE user_id=?",id).toArray()[0];
     if(!account || !password || await this.hashPassword(password,dec(account.salt))!==account.password_hash) return json({error:"Incorrect User ID or password."},401);
     const token=enc(crypto.getRandomValues(new Uint8Array(32))).replace(/=+$/,"");
     this.ctx.storage.sql.exec("INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)",token,id,Date.now()+86400000);
