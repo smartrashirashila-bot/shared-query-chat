@@ -29,6 +29,8 @@ public class MainActivity extends Activity {
     private EditText codeInput;
     private TextView status;
     private static final String DB_URL = "https://vibe-4d01d-default-rtdb.asia-southeast1.firebasedatabase.app";
+    private String pendingRoomCode;
+    private boolean waitingForOverlay = false;
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
@@ -157,16 +159,30 @@ public class MainActivity extends Activity {
         }).addOnFailureListener(e -> toast("Could not check code: " + e.getMessage()));
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (waitingForOverlay && pendingRoomCode != null && Settings.canDrawOverlays(this)) {
+            waitingForOverlay = false;
+            startVibraService(pendingRoomCode);
+        }
+    }
+
     private void activate(String code) {
+        pendingRoomCode = code;
         if (!Settings.canDrawOverlays(this)) {
+            waitingForOverlay = true;
             status.setText("Grant Display over other apps, then return.");
             startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
             return;
         }
+        startVibraService(code);
+    }
+
+    private void startVibraService(String code) {
         Intent i = new Intent(this, VibraService.class);
         i.putExtra("code", code);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
-        status.setText("VIBRA active for room " + code);
+        status.setText("VIBRA active for room " + code + ". Floating V should now appear.");
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
