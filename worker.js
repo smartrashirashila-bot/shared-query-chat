@@ -706,7 +706,7 @@ export class ChatRoom extends DurableObject {
   const pair=new WebSocketPair();
 
   const server=pair[1];
-
+  server.serializeAttachment({user:request.headers.get("X-Authenticated-User")||"Guest"});
   this.ctx.acceptWebSocket(server);
 
 
@@ -783,10 +783,8 @@ export class ChatRoom extends DurableObject {
 
    const d=JSON.parse(raw);
 
-   const user=
-    String(
-     d.user||"Guest"
-    ).slice(0,40);
+   const identity=ws.deserializeAttachment()||{};
+   const user=String(identity.user||"Guest").slice(0,40);
 
    const query=String(d.query||"").trim().slice(0,2000);
 
