@@ -38,10 +38,25 @@ thead th{position:sticky;top:0;z-index:3;background:#eaf2ec;color:#315d40;font-w
 #restore{display:none;position:fixed;right:14px;bottom:14px;z-index:20;border:1px solid var(--line);border-radius:22px;background:#fff;padding:10px 15px;box-shadow:0 3px 12px #0002;cursor:pointer;font-weight:600;color:var(--green)}
 body.min main{grid-template-columns:1fr 0}body.min .ai{display:none}body.min #restore{display:block}
 @media(max-width:760px){body{overflow:auto}main{display:flex;flex-direction:column;height:auto}.sheet{height:calc(100vh - 58px);margin:8px;border-radius:8px}.ai{position:fixed;inset:auto 0 0 0;height:52vh;margin:0;border-radius:12px 12px 0 0;border-left:0}.chatlog{height:100px}}
+
+#loginGate{position:fixed;inset:0;z-index:100;background:#f3f6f4;display:flex;align-items:center;justify-content:center;padding:18px}
+.loginbox{width:min(100%,380px);background:#fff;border:1px solid #d9e1dc;border-radius:14px;padding:24px;box-shadow:0 8px 30px #0001}
+.loginbox h2{margin:0 0 6px;color:#217346}.loginbox p{color:#68756d;font-size:13px}
+.loginbox input{display:block;width:100%;padding:12px;margin:10px 0;border:1px solid #cbd7ce;border-radius:7px;font:inherit}
+.loginbox button{width:100%;padding:11px;border:0;border-radius:7px;background:#217346;color:white;font-weight:600;margin-top:8px}
+.loginbox .secondary{background:#edf4ef;color:#217346}
+#loginError{color:#b42318;min-height:18px;font-size:12px}
+#adminPanel{display:none;margin-top:18px;border-top:1px solid #ddd;padding-top:14px}
 </style>
 </head>
 
 <body>
+<div id="loginGate"><div class="loginbox">
+<h2>Shared Query Chat</h2><p>Sign in with your administrator-provided account.</p>
+<form id="loginForm"><input id="loginUser" placeholder="User ID" autocomplete="username" required><input id="loginPass" type="password" placeholder="Password" autocomplete="current-password" required><button id="loginBtn" type="submit">Login</button></form>
+<div id="loginError"></div>
+<div id="adminPanel"><b>Admin · Create user</b><input id="newUserId" placeholder="New User ID"><input id="newUserPass" type="password" placeholder="Temporary password"><button id="createUserBtn" type="button">Create account</button><div id="adminMsg"></div></div>
+</div></div>
 
 <header>
 <b>▦ Shared Query Chat</b>
@@ -170,17 +185,39 @@ if(p.has("room")) history.replaceState({},document.title,location.pathname);
 document.querySelector("#room").textContent="Room: "+room;
 
 
-const name=(prompt("Your name?")||"Guest").slice(0,40);
-
-
-const ws=new WebSocket(
- (location.protocol==="https:"?"wss://":"ws://")
- +location.host
- +"/ws?room="
- +encodeURIComponent(room)
- +"&name="
- +encodeURIComponent(name)
-);
+let name="";
+let authToken="";
+let ws=null;
+async function api(path,data){
+ const response=await fetch(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data||{})});
+ const result=await response.json().catch(()=>({error:"Unexpected server response"}));
+ if(!response.ok) throw new Error(result.error||"Request failed");
+ return result;
+}
+function connectChat(){
+ ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws?room="+encodeURIComponent(room)+"&token="+encodeURIComponent(authToken));
+}
+document.querySelector("#loginForm").addEventListener("submit",async e=>{
+ e.preventDefault();
+ const btn=document.querySelector("#loginBtn"),err=document.querySelector("#loginError");
+ btn.disabled=true;err.textContent="Signing in…";
+ try{
+  const result=await api("/api/login",{userId:document.querySelector("#loginUser").value.trim(),password:document.querySelector("#loginPass").value});
+  name=result.userId;authToken=result.token;
+  document.querySelector("#loginGate").style.display="none";
+  connectChat();
+  if(result.role==="admin") document.querySelector("#adminPanel").style.display="block";
+ }catch(error){err.textContent=error.message;}
+ finally{btn.disabled=false;}
+});
+document.querySelector("#createUserBtn").addEventListener("click",async()=>{
+ const msg=document.querySelector("#adminMsg");
+ try{
+  const result=await api("/api/admin/users",{token:authToken,userId:document.querySelector("#newUserId").value.trim(),password:document.querySelector("#newUserPass").value});
+  msg.textContent="Created user: "+result.userId;
+  document.querySelector("#newUserId").value="";document.querySelector("#newUserPass").value="";
+ }catch(error){msg.textContent=error.message;}
+});
 
 
 const rows=document.querySelector("#rows");
@@ -647,17 +684,17 @@ export class ChatRoom extends DurableObject {
   this.ctx.storage.sql.exec(
    "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT,user TEXT,message TEXT,query TEXT,answer TEXT,created_at TEXT)"
   );
+  this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS accounts (user_id TEXT PRIMARY KEY,salt TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL)");
+  this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires INTEGER NOT NULL)");
 
  }
 
 
  async fetch(request){
+  const url=new URL(request.url);
+  if(url.pathname.startsWith("/auth/")) return this.handleAuth(request,url);
 
-  if(
-   request.headers.get("Upgrade")
-   !==
-   "websocket"
-  ){
+  if(request.headers.get("Upgrade")!=="websocket"){
 
    return new Response(
     "Chat room is running."
@@ -697,6 +734,49 @@ export class ChatRoom extends DurableObject {
  }
 
 
+
+ async hashPassword(password,salt){
+  const material=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);
+  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:310000,hash:"SHA-256"},material,256);
+  return Array.from(new Uint8Array(bits),b=>b.toString(16).padStart(2,"0")).join("");
+ }
+ async handleAuth(request,url){
+  const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json","cache-control":"no-store"}});
+  const enc=b=>btoa(String.fromCharCode(...b));
+  const dec=x=>Uint8Array.from(atob(x),c=>c.charCodeAt(0));
+  try{
+   const d=await request.json().catch(()=>({}));
+   if(url.pathname==="/auth/login"){
+    if(this.env.ADMIN_PASSWORD){
+     const admin=this.ctx.storage.sql.exec("SELECT user_id FROM accounts WHERE user_id='admin'").toArray()[0];
+     if(!admin){
+      const salt=crypto.getRandomValues(new Uint8Array(16));
+      const hash=await this.hashPassword(this.env.ADMIN_PASSWORD,salt);
+      this.ctx.storage.sql.exec("INSERT INTO accounts(user_id,salt,password_hash,role) VALUES(?,?,?,?)","admin",enc(salt),hash,"admin");
+     }
+    }
+    const id=String(d.userId||"").trim().toLowerCase(),password=String(d.password||"");
+    const account=this.ctx.storage.sql.exec("SELECT * FROM accounts WHERE user_id=?",[id]).toArray()[0];
+    if(!account || !password || await this.hashPassword(password,dec(account.salt))!==account.password_hash) return json({error:"Incorrect User ID or password."},401);
+    const token=enc(crypto.getRandomValues(new Uint8Array(32))).replace(/=+$/,"");
+    this.ctx.storage.sql.exec("INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)",token,id,Date.now()+86400000);
+    return json({token,userId:account.user_id,role:account.role});
+   }
+   const token=String(d.token||"");
+   const session=this.ctx.storage.sql.exec("SELECT s.user_id,a.role FROM sessions s JOIN accounts a ON a.user_id=s.user_id WHERE s.token=? AND s.expires>?",token,Date.now()).toArray()[0];
+   if(url.pathname==="/auth/verify") return session?json({ok:true,userId:session.user_id,role:session.role}):json({error:"Please log in again."},401);
+   if(url.pathname==="/auth/create" && session?.role==="admin"){
+    const id=String(d.userId||"").trim().toLowerCase(),password=String(d.password||"");
+    if(!/^[a-z0-9._-]{3,32}$/.test(id)) return json({error:"User ID must be 3–32 characters (letters, numbers, dot, _ or -)."},400);
+    if(password.length<10) return json({error:"Password must be at least 10 characters."},400);
+    if(this.ctx.storage.sql.exec("SELECT user_id FROM accounts WHERE user_id=?",[id]).toArray().length) return json({error:"That User ID already exists."},409);
+    const salt=crypto.getRandomValues(new Uint8Array(16)),hash=await this.hashPassword(password,salt);
+    this.ctx.storage.sql.exec("INSERT INTO accounts(user_id,salt,password_hash,role) VALUES(?,?,?,?)",id,enc(salt),hash,"user");
+    return json({userId:id});
+   }
+   return json({error:"Not authorized."},401);
+  }catch(e){return json({error:"Authentication service error."},500);}
+ }
  async webSocketMessage(ws,raw){
 
   try{
@@ -965,17 +1045,23 @@ export default {
    new URL(request.url);
 
 
+  if(url.pathname==="/api/login" || url.pathname==="/api/admin/users"){
+   const auth=env.CHAT_ROOM.get(env.CHAT_ROOM.idFromName("__auth__"));
+   const target=url.pathname==="/api/login"?"/auth/login":"/auth/create";
+   return auth.fetch("https://internal"+target,{method:"POST",headers:{"content-type":"application/json"},body:await request.text()});
+  }
+
   if(url.pathname==="/ws"){
 
-   const room=
-    url.searchParams.get("room")
-    ||
-    "demo";
-
-
-   return env.CHAT_ROOM.get(
-    env.CHAT_ROOM.idFromName(room)
-   ).fetch(request);
+   const token=url.searchParams.get("token")||"";
+   const auth=env.CHAT_ROOM.get(env.CHAT_ROOM.idFromName("__auth__"));
+   const verified=await auth.fetch("https://internal/auth/verify",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
+   if(!verified.ok) return new Response("Unauthorized",{status:401});
+   const identity=await verified.json();
+   const room=url.searchParams.get("room")||"demo";
+   const headers=new Headers(request.headers);headers.set("X-Authenticated-User",identity.userId);
+   const secured=new Request(request,{headers});
+   return env.CHAT_ROOM.get(env.CHAT_ROOM.idFromName(room)).fetch(secured);
 
   }
 
